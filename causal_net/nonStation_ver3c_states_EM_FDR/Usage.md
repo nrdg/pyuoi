@@ -266,6 +266,8 @@ Inspect firing rate distributions, temporal stability, 2D electrode placement, a
   -p a b c d e \
   -X
 ```
+Figures are written to `$basePath/preproc_plots/`, not the code directory and not the job result directory.
+
 - Available plot pages:
   - `a`: Firing rate histogram across all accepted units.
   - `b`: Population firing rate vs. time.

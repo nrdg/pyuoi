@@ -102,10 +102,17 @@ def get_parser():
     parser.add_argument("-R", "--time_rebin2", default=10, type=int,
                         help="rebin current time axis for burst panels")
 
-    parser.add_argument("--outPath", default="out/",
-                        help="directory for saved QA plots")
+    parser.add_argument("--outPath", default=None,
+                        help="directory for saved QA plots; default <basePath>/preproc_plots")
     args = parser.parse_args()
     args.showPlots = "".join(args.showPlots)
+    if args.outPath is None:
+        spike_dir = args.dataPath.rstrip(os.sep)
+        if os.path.basename(spike_dir) == "spikesData":
+            base_dir = os.path.dirname(spike_dir)
+        else:
+            base_dir = spike_dir
+        args.outPath = os.path.join(base_dir, "preproc_plots")
 
     print("myArg-program:", parser.prog)
     for arg in vars(args):

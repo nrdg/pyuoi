@@ -14,8 +14,9 @@ current commands, the measured configuration, recovery steps and result paths.
 - Reference and de-bias each use four GPUs on one node; the default 12 bags use
   all 12 GPUs across three nodes. Verify physical GPU UUIDs, processes and
   utilization with `monitor_fdr_job3c.py`, not just CUDA device labels.
-- Keep converted inputs in `<basePath>/spikesData`. New fits, bags, plots and
-  logs belong in `<basePath>/<root_job_id>/`; dependent stages share the reference
+- Keep converted inputs in `<basePath>/spikesData`. Preprocessing QA plots from
+  `view_bioexp.py` go to `<basePath>/preproc_plots/`. New fits, bags, fit QA plots
+  and logs belong in `<basePath>/<root_job_id>/`; dependent stages share the reference
   job ID. For recovery, pass the original run directory directly to stage CLIs.
 - Preserve scientific settings while optimizing. The vectorized loader must
   retain sampler order, distributed shards, partial batches and live EM states.
