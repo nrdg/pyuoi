@@ -16,7 +16,7 @@ from UtilBioExp import detect_spike_bursts
 PLOT_FIG_ID = {chr(ord("a") + i): chr(ord("a") + i) for i in range(18)}
 SIM_ONLY_PLOTS = set("mnopqr")
 IMPLEMENTED_PLOTS = {
-    "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k",
+    "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l",
     "m", "n", "o", "p", "r",
 }
 
@@ -456,6 +456,9 @@ def main():
             plotD, nodeD, nodeMD, plotD["neuron_type"], type_value=-1,
             figId=PLOT_FIG_ID["k"],
         )
+
+    if "l" in args.showPlots:
+        plot.A_eigenvalues(plotD, md, figId=PLOT_FIG_ID["l"])
 
     #....  SIM only plots ....
     if "m" in args.showPlots:

@@ -157,7 +157,7 @@ exec torchrun --nnodes={nodes} --nproc_per_node=4 --node_rank="${{SLURM_PROCID:?
         '--decode_dwell_sec', args.decode_dwell_sec, '--m_epochs', args.epochs,
         '--batch_size', args.batch_size]
     evaluate = ['python3', code / 'prism_EM_eval3c.py'] + common + [
-        '--dataName', deb_name, '-p', 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k',
+        '--dataName', deb_name, '-p', 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l',
         '--plotFormat', 'png', '-X']
     worker = directory / 'bag_worker.sh'
     worker.write_text('''#!/bin/bash

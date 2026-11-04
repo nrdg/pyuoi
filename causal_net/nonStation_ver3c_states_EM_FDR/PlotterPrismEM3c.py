@@ -1498,6 +1498,56 @@ class Plotter(PlotterBackboneV2):
             lines.append(f"  free A params = {stg['num_free_active']}")
         return "\n".join(lines)
 
+    def A_eigenvalues(self, fitD, md, figId="l"):
+        """Spectrum of the complete fitted A, with data-driven limits."""
+        from matplotlib.patches import Circle
+
+        stage_c = is_stage_c_metadata(md)
+        key = "A_debias" if stage_c else "A_hat"
+        label = "A_debias" if stage_c else "A_hat"
+        A = np.asarray(fitD[key], dtype=np.float64)
+        if A.ndim != 2 or A.shape[0] != A.shape[1] or A.shape[0] == 0:
+            raise ValueError("Eigenvalue plot requires a nonempty square fitted matrix")
+        if not np.all(np.isfinite(A)):
+            raise ValueError("Eigenvalue plot requires finite fitted weights")
+        # Keep all source classes and fitted self-history terms. This is a
+        # general nonsymmetric matrix, not a Hermitian/off-diagonal spectrum.
+        eigenvalues = np.linalg.eigvals(A)
+        rho = float(np.max(np.abs(eigenvalues)))
+        scale = max(1.0, rho)
+        xpad = max(0.06 * float(np.ptp(eigenvalues.real)), 0.001 * scale)
+        ypad = max(0.06 * float(np.ptp(eigenvalues.imag)), 0.001 * scale)
+        xlim = (float(eigenvalues.real.min()) - xpad,
+                float(eigenvalues.real.max()) + xpad)
+        ylim = (float(eigenvalues.imag.min()) - ypad,
+                float(eigenvalues.imag.max()) + ypad)
+
+        figId = self.smart_append(figId)
+        fig = self.plt.figure(figId, facecolor="white", figsize=(11, 4))
+        ax = fig.add_subplot(111)
+        ax.scatter(eigenvalues.real, eigenvalues.imag, s=20, color="tab:blue",
+                   alpha=0.75, linewidths=0, label=f"Eigenvalues (N={len(eigenvalues)})",
+                   zorder=3)
+        ax.add_patch(Circle((0, 0), 1.0, fill=False, edgecolor="tab:green",
+                            linestyle="--", linewidth=1.2, clip_on=True,
+                            label="Unit circle (clipped)", zorder=2))
+        ax.axhline(0.0, color="0.6", linewidth=0.7, zorder=1)
+        ax.axvline(0.0, color="0.6", linewidth=0.7, zorder=1)
+        # Set limits after adding the circle: it must not expand the view.
+        ax.set(xlim=xlim, ylim=ylim, xlabel="Real part", ylabel="Imaginary part")
+        ax.set_autoscale_on(False)
+        ax.set_aspect("equal", adjustable="box")
+        ax.grid(True, alpha=0.25)
+        ax.set_title(f"{label}: full-matrix eigenvalues, spectral radius = {rho:.6f}")
+        ax.legend(loc="upper left", bbox_to_anchor=(0, -0.35), ncol=2,
+                  fontsize=9, frameon=False)
+        fig.suptitle(md.get("short_name", "Fitted connectivity"), fontsize=8, y=0.96)
+        fig.text(0.5, 0.08,
+                 "All source classes and diagonal included; unit circle is a reference, not a Poisson-GLM stability test.",
+                 ha="center", fontsize=8)
+        fig.subplots_adjust(left=0.09, right=0.98, bottom=0.28, top=0.79)
+        return eigenvalues
+
     def A_fitted(self, fitD, md, single_rates, figId="b"):
         """Fitted A summary using only arrays stored in the prismEM file."""
         A_init = np.asarray(fitD["A_init"])

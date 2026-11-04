@@ -271,6 +271,28 @@ and target completion within 28 minutes of the 30-minute limit. Logs are written
 and `bag_<job>_task<rank>.out/.err` in `$basePath/<job>/logs/` (the pipeline log
 name also includes the default array-task suffix `_0`).
 
+## Fitted-matrix eigenvalues (plot l)
+
+`prism_EM_eval3c.py -p l` plots the real and imaginary parts of every eigenvalue
+of the full fitted matrix. For Stage (c), it explicitly uses `A_debias`, not
+its stored pre-debias `A_hat`. It includes all excitatory, inhibitory and
+undetermined source columns and all fitted diagonal/self-history entries.
+Axis limits follow the eigenvalue range with a small margin; equal axis scale
+preserves geometry and the unit circle is clipped to those limits.
+
+The circle is a reference for the matrix spectrum. This exponential-link
+Poisson GLM is nonlinear: its local mean-map Jacobian depends on activity and
+clipping, so eigenvalues of A alone are not a complete stability test.
+No truth file or GPU allocation is needed. Example for the 0.1 Hz run:
+
+```bash
+module load pytorch
+python3 prism_EM_eval3c.py \
+  --basePath /pscratch/sd/b/balewski/2026_EM_FDR_Net_Nov3d/60803673 \
+  --dataName MouseCulture_261102_well000_0.1hz_20261104T162636Z_5e07e6_em_fdr_agr_deb \
+  -p l --plotFormat png -X
+```
+
 ## Plain EM Fit
 
 Run the ordinary time-ordered EM fit with `torchrun`. This writes one fit file
