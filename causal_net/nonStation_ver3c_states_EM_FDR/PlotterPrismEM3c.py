@@ -220,7 +220,8 @@ class Plotter(PlotterBackboneV2):
         A_off = A_fit[~diag_mask]
         A_off_nz = A_off[np.abs(A_off) > 1e-10]
         ax.hist(A_off_nz, bins=100, color="g", alpha=0.8)
-        ax.set_yscale("log")
+        if A_off_nz.size:
+            ax.set_yscale("log")
         ax.set(title=f"A off-diagonal, {A_off_nz.size} edges",
                xlabel="edge value", ylabel="edges")
         ax.grid(True, alpha=0.3)
@@ -631,7 +632,8 @@ class Plotter(PlotterBackboneV2):
                 loc="best", fontsize=8, title="neurons, edges",
                 title_fontsize=8, frameon=False,
             )
-        ax.set_yscale("log")
+        if A_off_nz.size:
+            ax.set_yscale("log")
         ax.grid(True, alpha=0.35)
         ax.set_title(title)
         ax.set_xlabel("edge value")
@@ -713,8 +715,12 @@ class Plotter(PlotterBackboneV2):
         nedge_in, _ = self._node_incoming_edge_stats(A_est)
         n_bins = max(10, min(40, int(np.sqrt(n_neuron)) * 2))
         stage_b = md["bagsFDR_stageB"]
-        min_posW = float(stage_b["min_posW"])
-        max_negW = float(stage_b["max_negW"])
+        # Strict JSON stores undefined thresholds as null when no signed
+        # edges survive selection. Draw only thresholds that are available.
+        weight_lines = tuple(
+            float(stage_b[key]) for key in ("max_negW", "min_posW")
+            if stage_b.get(key) is not None and np.isfinite(float(stage_b[key]))
+        )
         nedge_scaled_rule = "Nedge" in stage_b.get("source_type_rule", "")
         neuron_type = np.asarray(neuron_type, dtype=np.int8)
         assert neuron_type.shape[0] == n_neuron, "neuron_type length must match A_hat columns"
@@ -762,19 +768,15 @@ class Plotter(PlotterBackboneV2):
                 edgecolors="k" if cls == 0 else "none",
                 linewidths=0.35 if cls == 0 else 0.0, label=label,
             )
-        if nedge_scaled_rule:
-            boundary_nedge = np.asarray([0, max(1, int(np.max(nedge)))])
-            ax.plot(
-                boundary_nedge, min_posW * boundary_nedge,
-                color="lightskyblue", ls="--", lw=1.2, alpha=0.95,
-            )
-            ax.plot(
-                boundary_nedge, max_negW * boundary_nedge,
-                color="lightskyblue", ls="--", lw=1.2, alpha=0.95,
-            )
-        else:
-            ax.axhline(min_posW, color="tab:blue", ls="--", lw=0.8, alpha=0.9)
-            ax.axhline(max_negW, color="tab:blue", ls="--", lw=0.8, alpha=0.9)
+        for threshold in weight_lines:
+            if nedge_scaled_rule:
+                boundary_nedge = np.asarray([0, max(1, int(np.max(nedge)))])
+                ax.plot(
+                    boundary_nedge, threshold * boundary_nedge,
+                    color="lightskyblue", ls="--", lw=1.2, alpha=0.95,
+                )
+            else:
+                ax.axhline(threshold, color="tab:blue", ls="--", lw=0.8, alpha=0.9)
         ax.set(
             title="Reco Nedge vs Sedge",
             xlabel="Nedge (# outgoing edges per source column)",
@@ -788,7 +790,7 @@ class Plotter(PlotterBackboneV2):
             ax,
             A_est,
             f"Reco {est_label} off-diagonal",
-            weight_lines=(max_negW, min_posW),
+            weight_lines=weight_lines,
             neuron_type=neuron_type,
             und_outline=True,
             nonzero_tol=0.0,
@@ -1137,9 +1139,13 @@ class Plotter(PlotterBackboneV2):
         freq_rep = single_rates[col_idx[nz]]
         w_nz     = w_vals[nz]
         h, xedges, yedges = np.histogram2d(w_nz, freq_rep, bins=[80, 40])
-        pcm = ax.pcolormesh(xedges, yedges, h.T, cmap="Blues", shading="flat",
-                            norm=mcolors.LogNorm(vmin=1, vmax=h.max()))
-        fig.colorbar(pcm, ax=ax, label="edges (log)")
+        if np.any(h > 0):
+            pcm = ax.pcolormesh(xedges, yedges, h.T, cmap="Blues", shading="flat",
+                                norm=mcolors.LogNorm(vmin=1, vmax=max(2, h.max())))
+            fig.colorbar(pcm, ax=ax, label="edges (log)")
+        else:
+            ax.text(0.5, 0.5, "No nonzero off-diagonal edges",
+                    transform=ax.transAxes, ha="center", va="center")
         ax.axvline(0.0, color="k", ls="--", lw=0.8)
         ax.set(title="Weight vs source frequency", xlabel=f"{A_label} weight", ylabel="spike frequency (Hz)")
         ax.grid(True, alpha=0.2)
@@ -1171,9 +1177,13 @@ class Plotter(PlotterBackboneV2):
         diag_nz_mask = np.abs(diag_vals) > 1e-12
         h2, xedges2, yedges2 = np.histogram2d(
             diag_vals[diag_nz_mask], single_rates[diag_nz_mask], bins=[80, 40])
-        pcm2 = ax.pcolormesh(xedges2, yedges2, h2.T, cmap="Blues", shading="flat",
-                             norm=mcolors.LogNorm(vmin=1, vmax=h2.max()))
-        fig.colorbar(pcm2, ax=ax, label="neurons (log)")
+        if np.any(h2 > 0):
+            pcm2 = ax.pcolormesh(xedges2, yedges2, h2.T, cmap="Blues", shading="flat",
+                                 norm=mcolors.LogNorm(vmin=1, vmax=max(2, h2.max())))
+            fig.colorbar(pcm2, ax=ax, label="neurons (log)")
+        else:
+            ax.text(0.5, 0.5, "No nonzero diagonal weights",
+                    transform=ax.transAxes, ha="center", va="center")
         ax.axvline(0.0, color="k", ls="--", lw=0.8)
         ax.set(title="Diagonal vs source frequency", xlabel=f"{A_label} diagonal", ylabel="spike frequency (Hz)")
         ax.grid(True, alpha=0.2)
@@ -1355,7 +1365,10 @@ class Plotter(PlotterBackboneV2):
         ax.scatter(freq_off[nonfinal], amp[nonfinal], s=12, color="0.55", alpha=0.45, label="rejected after bag pass")
         ax.scatter(freq_off[final], amp[final], s=18, color="tab:green", alpha=0.8, label="final stable")
         ax.axvline(stab_sel_thresh, color="red", ls="--", lw=1.2)
-        ax.set_yscale("log")
+        if np.any(nonfinal | final):
+            ax.set_yscale("log")
+        else:
+            ax.text(0.5, 0.5, "No selected nonzero edges", transform=ax.transAxes, ha="center")
         ax.set(title="Amplitude vs stability", xlabel="stability sel. thres.", ylabel="|A_mean_selected|")
         ax.set_xlim(-0.02, 1.02)
         ax.grid(True, alpha=0.35)
@@ -1885,9 +1898,12 @@ class Plotter(PlotterBackboneV2):
         nedge, _ = self._node_outgoing_edge_stats(A_est)
         class_indices = np.flatnonzero(neuron_type == int(type_value))
         type_name = "excitatory" if int(type_value) == 1 else "inhibitory"
-        assert class_indices.size >= 9, (
-            f"Plot requires at least 9 {type_name} nodes, found {class_indices.size}"
-        )
+        if class_indices.size < 9:
+            print(
+                f"WARNING: skipping {type_name} waveform QA: requires at least "
+                f"9 classified nodes, found {class_indices.size}"
+            )
+            return
         order = class_indices[
             np.lexsort((class_indices, nedge[class_indices]))
         ]

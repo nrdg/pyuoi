@@ -3,6 +3,13 @@
 This directory contains the lag-1 PRISM-EM trainer, FDR bagging fitters, and
 the Stage (c) de-biased refit.
 
+Start with the [validated run instructions and agent handoff](Usage.md#validated-starting-point-for-the-next-run).
+The standard launcher is `submit_fdr_pipeline3c.py` (prepare-only by default;
+`--submit` enables submission). It uses `prepare_run_directory3c.py` to group
+results under `<basePath>/<root_slurm_job_id>/`. `monitor_fdr_job3c.py` samples
+an existing allocation, and `benchmark_pair_loader3c.py` measures CPU batching.
+No scratch-only source code is required.
+
 The main pipeline entry points are:
 
 - `prism_EM_train3c.py`: ordinary time-ordered EM fit used for state
@@ -76,8 +83,16 @@ reference-fit, bag, aggregate, and de-biased files used together in a new run
 must all be v2 archives.
 
 Biological experiment archives also carry an application-level
-`bioexp_schema_version`. Version 3 requires raw mean waveform records and does
-not support older biological archives. The
+`bioexp_schema_version`. Version 3 declares `waveforms_available` explicitly
+and does not support older biological archives. When `raw_mean_templates.npy`
+is absent, preprocessing still writes both archives, sets
+`waveforms_available=false`, and records `waveforms_unavailable_reason` and
+`waveform_source_file`. These availability fields also appear in spike metadata
+and propagate into subsequent fits. Biological quality and spatial plots remain
+available; evaluation skips requested waveform plots `j` and `k` with a warning.
+Present but malformed waveform files still raise an error.
+
+When `waveforms_available=true`, all waveform records remain required.
 `raw_mean_templates` is indexed in the same frequency-sorted neuron order as
 `MEA_idx` and `spike_key`, with unit, primary-channel, sample-count, time-window,
 and spike-count fields stored in the accompanying `waveform_*` records. Each
@@ -88,6 +103,10 @@ For biological fits, `prism_EM_eval3c.py -p j` plots excitatory waveforms and
 `-p k` plots inhibitory waveforms. Each 3-by-3 canvas contains three nodes from
 the highest and median outgoing-`Nedge` ranks, plus three nodes nearest the
 class-specific 25th-percentile `Nedge`.
+Each waveform class plot is skipped with a message when fewer than nine
+classified nodes are available (including zero-edge FDR results); the remaining
+QA pages are still produced. De-biasing supports empty selected off-diagonal
+sets in distributed fitting by freezing empty active-vector parameters.
 
 ## Shell Macros
 
@@ -129,6 +148,126 @@ line interfaces.
 - `docs/buildTex.sh`: numbered LaTeX builder for the documentation sources.
   It places intermediate build products under `docs/tmp/` and leaves only
   `buildTex.sh`, `.tex`, and `.pdf` files at the top level of `docs/`.
+
+## Parallel workflow on up to eight GPU nodes
+
+`submit_fdr_pipeline3c.py` prepares a dependency chain using **whole, exclusive
+nodes, each with four GPUs**. The recommended defaults for a small recording
+such as the November 3 data (113 neurons, 30 minutes) are **three nodes, 12
+GPUs, and 12 bags**. The scheduling layout is:
+
+1. Reference EM: one whole node, four GPUs in one distributed fit.
+2. FDR bags: four independent one-GPU bags per node. With 12 bags and three
+   nodes, all 12 bags can fit concurrently, subject to scheduler availability.
+3. Aggregation, de-biasing and QA: one whole node after all bags succeed;
+   de-biasing uses all four GPUs in one distributed fit.
+
+This avoids inter-GPU gradient synchronization inside the small bag models.
+It is a resource recommendation, not a measured speedup. Default bag batch
+size is 16384 on one GPU, preserving the original four-GPU global batch
+(4 x 4096); reference and de-bias fits retain batch size 4096 per GPU.
+Sampling order and rounding can differ, so numerical results need not be
+bit-identical to the four-GPU bag layout. The stability-selection resolution
+is 1/12 with 12 bags; at threshold 0.7, an edge needs acceptance in at least
+9 bags. Changing the number of nodes alone does not change the bag count.
+
+Training keeps the paired spike arrays in CPU RAM. The loader gathers complete
+minibatches with NumPy indexing instead of converting and stacking individual
+rows in Python. It retains sampler ordering, distributed sharding, partial
+batches, and live EM-state updates; batches are pinned for GPU transfer.
+This reduces CPU preparation overhead without changing the fitting settings.
+
+```bash
+python3 ./submit_fdr_pipeline3c.py \
+  --basePath /pscratch/sd/b/balewski/2026_EM_FDR_Net_Nov3 \
+  --dataName BioExp_261102_w0_1hz \
+  --time_range_sec 0 1799.01 \
+  --num_states 2 \
+  --num_bags 12 --max_parallel_nodes 3
+```
+
+To use eight nodes / 32 GPUs at once in the bag stage, select
+`--num_bags 32 --max_parallel_nodes 8`. Four bags run per whole node. For the
+previous layout (one four-GPU bag per node), use `--bags_per_node 1`; this also
+supports up to eight concurrent nodes, and retains the original bag batch
+size of 4096 per GPU. In either layout `--max_parallel_nodes` (1 to 8) caps
+allocated nodes. The final array group can leave GPU slots idle when the bag
+count is not divisible by the packing factor.
+
+By default the launcher **only prepares** three batch scripts, a bag worker,
+and `workflow.json` under `$basePath/workflows/<runName>/`, and prints the
+submission plan. Add `--submit` to submit a new chain. An explicit `--runName`
+must be unique. Configuration, fit names, scripts and eventual job IDs are
+recorded in the workflow directory. Preparation does not create result folders.
+When the job starts, results go under `$basePath/<slurm_job_id>/`:
+
+```text
+<slurm_job_id>/
+  prismFit/     # reference, aggregate, and de-bias fits
+  prismFDR/     # individual bag fits
+  plots/       # QA figures
+  logs/        # stage and bag-worker logs
+  spikesData -> ../spikesData  # shared converted input (actual link is absolute)
+  workflow -> ../workflows/<runName>
+```
+
+For `--single_allocation`, the directory ID is the pipeline job ID. For a
+chain of dependent jobs, it is the reference job ID; the launcher passes that
+ID to the bag array and finish job using `--export`. Keep this export when
+submitting the printed commands manually. Scheduler startup messages remain
+in the prepared workflow directory and report the result directory; training
+logs go in the run's `logs/`. Reuse the same job-specific `--basePath` when
+performing later evaluation or recovery, so those artifacts stay together.
+The legacy `big_fit_bags.sh` also uses its allocation's `SLURM_JOB_ID` for
+results. Standalone Python fit/evaluation commands still honor the exact
+`--basePath` supplied by the caller.
+
+Bag groups depend on successful reference EM completion (`afterok`); the
+final job depends on successful completion of the entire array. Failed
+prerequisites prevent later stages from running. If a bag worker fails,
+`srun --kill-on-bad-exit=1` stops the other workers on that node and that array
+task fails. A submission failure triggers cancellation of jobs already
+submitted by that invocation. Nodes are released as array groups finish;
+the bag nodes are not reserved during reference EM or final processing.
+
+Other defaults match `big_fit_bags.sh`: 12 EM iterations with two M-step
+epochs, bag fraction 0.8, 180 epochs per real/null bag fit, six null scrambles,
+quantile 0.97, stability threshold 0.7, and a locked 180-epoch de-bias fit.
+`--time_limit` defaults to one hour **per stage or array task**; adjust this
+for larger recordings. Use `--help` for overrides. Dependency, assignment,
+resource and failure tests run without GPU allocations. Job 60777853 validated
+three nodes / 12 GPUs with the full 1799.01-second recording and 80% per bag:
+14m 55s overall, including 10m 57s reference, 3m 01s parallel bags, and 48s
+finish/QA. Do not extrapolate these times blindly to larger datasets.
+
+### One allocation for a quick debug run
+
+`--single_allocation` runs all stages as sequential SLURM steps inside one
+allocation. It reserves the chosen whole nodes for the entire pipeline:
+reference and final fitting each use one node, while the bag step uses all
+nodes. Every node has four GPUs. Its time limit applies to the entire
+pipeline, rather than separately to stages. Bag workers use global task IDs
+and process additional bags in rounds if necessary. A failed step stops the
+pipeline before later stages run.
+
+For the validated full-recording debug configuration of the November 3 data:
+
+```bash
+python3 ./submit_fdr_pipeline3c.py \
+  --basePath /pscratch/sd/b/balewski/2026_EM_FDR_Net_Nov3 \
+  --dataName BioExp_261102_w0_1hz \
+  --time_range_sec 0 1799.01 --num_states 2 \
+  --num_bags 12 --max_parallel_nodes 3 --bags_per_node 4 \
+  --bag_frac 0.8 --qos debug --time_limit 00:30:00 \
+  --single_allocation
+```
+
+Add `--submit` to launch. This uses the full recording, sampling 80% of its
+lag pairs per bag. It retains 180 epochs, six null scrambles, and all final
+stages. Use at most two concurrent debug jobs, reserve whole four-GPU nodes,
+and target completion within 28 minutes of the 30-minute limit. Logs are written to `pipeline_<job>.out/.err`
+and `bag_<job>_task<rank>.out/.err` in `$basePath/<job>/logs/` (the pipeline log
+name also includes the default array-task suffix `_0`).
 
 ## Plain EM Fit
 

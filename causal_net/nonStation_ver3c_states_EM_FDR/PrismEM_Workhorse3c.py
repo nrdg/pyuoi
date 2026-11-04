@@ -14,7 +14,7 @@ import torch.nn as nn
 import torch.optim as optim
 import torch.distributed as dist
 from torch.nn.parallel import DistributedDataParallel as DDP
-from torch.utils.data import Dataset, DataLoader
+from torch.utils.data import Dataset, DataLoader, BatchSampler, RandomSampler, SequentialSampler
 from torch.utils.data.distributed import DistributedSampler
 
 from Util_PrismEM import init_states_vs_time, init_B_from_spikes, init_A_from_spikes
@@ -574,16 +574,18 @@ def make_pair_loader(yp_np, yc_np, c_pairs_np, args, ctx, shuffle=True):
             dataset, num_replicas=ctx.world_size, rank=ctx.rank,
             shuffle=shuffle, drop_last=False
         )
-        loader = DataLoader(
-            dataset, batch_size=args.batch_size, shuffle=False, sampler=sampler,
-            drop_last=False, pin_memory=True, num_workers=0
-        )
+        index_sampler = sampler
     else:
         sampler = None
-        loader = DataLoader(
-            dataset, batch_size=args.batch_size, shuffle=shuffle,
-            drop_last=False, pin_memory=True, num_workers=0
-        )
+        index_sampler = RandomSampler(dataset) if shuffle else SequentialSampler(dataset)
+    # Pass a complete index list to PairDataset.__getitem__. NumPy gathers
+    # whole batches and creates three tensors, rather than three per row plus
+    # a Python collation/stack pass. c remains live for EM's in-place updates.
+    batches = BatchSampler(index_sampler, args.batch_size, drop_last=False)
+    loader = DataLoader(
+        dataset, batch_size=None, sampler=batches,
+        pin_memory=True, num_workers=0
+    )
     return loader, sampler
 
 

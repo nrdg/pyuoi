@@ -38,9 +38,14 @@ def _require_bioexp(bioD, bioMD):
     assert int(bioMD.get("bioexp_schema_version", -1)) == 3, (
         "bioExp data require bioexp_schema_version=3; rerun prep_bioexp3c.py"
     )
-    assert bioMD.get("waveforms_available") is True, (
-        "bioExp metadata must declare waveforms_available=true"
+    assert isinstance(bioMD.get("waveforms_available"), bool), (
+        "bioExp metadata must declare Boolean waveforms_available"
     )
+    if not bioMD["waveforms_available"]:
+        assert bioMD.get("waveforms_unavailable_reason"), (
+            "bioExp metadata must explain why waveforms are unavailable"
+        )
+        return False
     waveform_keys = (
         "raw_mean_templates",
         "waveform_num_samples",
@@ -97,8 +102,9 @@ def get_parser():
     parser.add_argument("-R", "--time_rebin2", default=10, type=int,
                         help="rebin current time axis for burst panels")
 
+    parser.add_argument("--outPath", default="out/",
+                        help="directory for saved QA plots")
     args = parser.parse_args()
-    args.outPath = "out/"
     args.showPlots = "".join(args.showPlots)
 
     print("myArg-program:", parser.prog)
@@ -107,7 +113,7 @@ def get_parser():
 
     assert args.time_range[0] < args.time_range[1]
     assert os.path.exists(args.dataPath)
-    assert os.path.exists(args.outPath)
+    os.makedirs(args.outPath, exist_ok=True)
     return args
 
 

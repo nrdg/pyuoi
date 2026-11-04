@@ -55,8 +55,12 @@ class DebiasActiveSetGLM(nn.Module):
         self.register_buffer("free_i", torch.as_tensor(free_i, dtype=torch.long))
         self.register_buffer("free_j", torch.as_tensor(free_j, dtype=torch.long))
 
-        self.u = nn.Parameter(torch.as_tensor(u_init, dtype=torch.float32).clone())
-        self.v = nn.Parameter(torch.as_tensor(v_init, dtype=torch.float32).clone())
+        u_tensor = torch.as_tensor(u_init, dtype=torch.float32).clone()
+        v_tensor = torch.as_tensor(v_init, dtype=torch.float32).clone()
+        # Empty active sets never participate in forward; exclude their empty
+        # vectors from DDP gradient reduction instead of marking them trainable.
+        self.u = nn.Parameter(u_tensor, requires_grad=u_tensor.numel() > 0)
+        self.v = nn.Parameter(v_tensor, requires_grad=v_tensor.numel() > 0)
         self.B = nn.Parameter(torch.as_tensor(b_init, dtype=torch.float32).clone())
 
     def effective_A(self):

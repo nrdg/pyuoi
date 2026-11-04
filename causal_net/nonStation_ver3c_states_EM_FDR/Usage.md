@@ -2,12 +2,134 @@
 
 This document describes the workflow for processing raw microelectrode array (MEA) experimental recordings into causal network reconstructions using the **PRISM-EM + FDR Bagging** framework in `nonStation_ver3c_states_EM_FDR`.
 
+## Validated starting point for the next run
+
+Use repository code as the source of truth. Scratch contains inputs, results,
+logs, JSON manifests and disposable launcher-generated job scripts. Do not
+maintain separate trainers or hand-edited launchers in scratch. The old
+`2026_EM_FDR_Net_Nov3/scripts/` wrappers have been retired.
+
+On 2026-11-03, job **60777853** completed this configuration on Perlmutter:
+
+| Setting / stage | Value |
+|---|---|
+| Recording | `BioExp_261102_w0_1hz`, 113 neurons, 1799.01 seconds |
+| Recording fraction | 100%, time range 0–1799.01 seconds |
+| Fraction sampled per bag | 80% of lag pairs; overlapping bags, not contiguous windows |
+| Model | 2 states, shared connectivity A, state-specific baseline B |
+| Bag layout | 12 bags, 3 whole nodes, 4 one-GPU bags per node |
+| Training | 12 EM iterations × 2 M epochs; 180 epochs per real/null refit; 6 nulls |
+| Reference EM | 10m 57s |
+| Parallel bag stage | 3m 01s |
+| Aggregation + de-bias + QA | 48s |
+| Slurm elapsed including startup | **14m 55s**, completed, exit 0 |
+
+The run used all 12 physical GPUs during bagging. Sampled GPU utilization was
+24–30%; GPU processes alone do not imply saturation. CPU batch construction
+was vectorized; a separate CPU-only benchmark measured about 27× improvement
+in batch assembly. Reference E-step processing still dominates total time.
+These timings apply to this recording and configuration, not arbitrary sizes.
+
+### Prepare and submit from the repository
+
+```bash
+cd /global/cfs/cdirs/mpccc/balewski/2026_UoI-VAR/causal_net/nonStation_ver3c_states_EM_FDR
+basePath=/pscratch/sd/b/balewski/2026_EM_FDR_Net_Nov3
+dataName=BioExp_261102_w0_1hz
+
+# Prepare only: prints the submission plan, does not allocate GPUs.
+python3 submit_fdr_pipeline3c.py \
+  --basePath "$basePath" --dataName "$dataName" \
+  --time_range_sec 0 1799.01 --num_states 2 \
+  --num_bags 12 --max_parallel_nodes 3 --bags_per_node 4 \
+  --bag_frac 0.8 --epochs 180 --num_scrambles 6 \
+  --single_allocation --qos debug --time_limit 00:30:00
+```
+
+For an authorized run, use the same command with `--submit`. That invocation
+prepares a new uniquely named workflow and submits it. Alternatively, execute
+the printed `sbatch` command for the prepared workflow. Do not submit both.
+Custom `--runName` values must be unique; omit the flag for automatic naming.
+
+Perlmutter allocations are whole nodes, each with four GPUs. At most **two
+debug jobs may run concurrently**; inspect `squeue -u "$USER"` before submitting.
+Use the 30-minute Slurm limit for three-node debug jobs and plan for completion
+within **28 minutes**. Reference and final fitting each use four GPUs on one
+node; all 12 GPUs are expected to work only during the bag stage. Use
+`--qos regular --time_limit HH:MM:SS` for a larger run, based on measured timing.
+
+New results go to `$basePath/<pipeline_job_id>/`. In dependent-job mode (omit
+`--single_allocation`), every stage uses the **reference job ID** as the root.
+The launcher exports that root ID to later jobs; do not substitute an array
+worker's ID. `spikesData` and `workflow` in the run directory are links to
+shared inputs and the workflow manifest. Never use the top-level basePath
+when evaluating a new job-specific fit.
+
+### Monitor and verify
+
+```bash
+jobId=60777853                    # replace with the newly submitted job ID
+runPath="$basePath/$jobId"
+squeue -j "$jobId"
+sacct -j "$jobId" --format=JobID,State,Elapsed,ExitCode
+
+# Read-only sampling within the existing allocation; run in a persistent
+# terminal/process session. It stops after completion or the sample limit.
+python3 monitor_fdr_job3c.py --job-id "$jobId" --runPath "$runPath" \
+  --nodes 3 --interval 30 --max-samples 120
+```
+
+The run directory is created when the job starts. Wait for it to exist before
+starting the monitor. Monitor records go to `logs/gpu_monitor.jsonl`. For a
+dependent-job chain, monitor an active allocation ID and its node count while
+keeping `--runPath` pointed at the shared reference-job directory.
+
+A successful run has Slurm `COMPLETED` / exit `0:0`, `PIPELINE COMPLETE` in
+`logs/pipeline_<job>_0.out`, 12 bag archives in `prismFDR`, and the final
+`*_em_fdr_agr_deb.prismEM.npz` in `prismFit`. QA figures are in `plots`.
+Missing waveforms or fewer than nine neurons in an inferred class can skip
+waveform panels j/k; that is reported explicitly. Empty selected support is a
+valid outcome and must not crash de-bias or plotting.
+
+Completed job 60777853 has 11 QA figures and 1,013 nonzero off-diagonal
+connections after de-bias (512 excitatory, 501 inhibitory). Earlier
+`debug5min` artifacts selected zero edges and are a different trial. Old
+plots were moved to `$basePath/test1/`; do not mix them with this job's plots.
+
+### Recover only unfinished stages
+
+Do not repeat saved bag fits after a timeout. Read `workflow/workflow.json`
+inside the result directory for the exact configuration and `fit_names`.
+For aggregation, de-bias or evaluation, use the repository stage CLIs with
+`--basePath "$runPath"`. See sections 5–6 for flags. Run GPU de-bias in a new
+allocation, but pass the **original result directory** explicitly; the full
+workflow launcher creates a new run and is not a recovery command.
+
+### Checks before changing or rerunning the workflow
+
+```bash
+module load pytorch
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MPLBACKEND=Agg
+python3 -m unittest discover -s . -p 'test_*3c.py'
+python3 -m unittest test_optional_waveforms
+```
+
+These tests use CPU execution and mocked scheduler commands; they submit no
+jobs. The CPU batching benchmark is optional and does not measure GPU fitting:
+
+```bash
+python3 benchmark_pair_loader3c.py \
+  --spikes-file "$basePath/spikesData/$dataName.spikes.npz" \
+  --bag-frac 0.8 --batch-size 16384 \
+  --output "$basePath/logs/batch_loader_benchmark_new.json"
+```
+
 ---
 
 ## 1. Overview & Computational Environment
 
 The pipeline extracts directed causal network connectivity from multi-channel spike trains under non-stationary network states. The workflow is optimized for execution on **NERSC Perlmutter (PM)** GPU nodes:
-- **Recommended Hardware**: 1 GPU node with 4× NVIDIA A100 GPUs.
+- **Validated layout for this 30-minute recording**: 3 whole GPU nodes, 4× NVIDIA A100 GPUs per node; reference and de-bias use one node, bags use all three.
 - **Environment Setup**: On Perlmutter, it suffices to run:
   ```bash
   module load pytorch
@@ -36,9 +158,14 @@ To ensure high performance during model training while preventing filesystem clu
 [ SCRATCH: Working Directory ]
   └── /pscratch/sd/b/<user>/<project>/
         ├── spikesData/   (Preprocessed .spikes.npz & .bioExp.npz)
-        ├── prismFit/     (Reference EM, aggregated, and de-biased model fits)
-        ├── prismFDR/     (Per-bag FDR model checkpoints)
-        └── plots/        (Multi-page diagnostic and evaluation figures)
+        ├── workflows/<runName>/ (Generated launch scripts and configuration)
+        └── <root_slurm_job_id>/
+              ├── spikesData -> ../spikesData
+              ├── workflow -> ../workflows/<runName>
+              ├── prismFit/ (Reference, aggregate, de-bias fits)
+              ├── prismFDR/ (Per-bag checkpoints)
+              ├── plots/    (QA figures)
+              └── logs/     (Stage logs and GPU monitoring)
 ```
 
 ### Raw Experimental Data (CFS)
@@ -58,7 +185,7 @@ Directory paths within CFS follow a descriptive, hierarchical structure:
 
 Each raw session directory contains:
 - `spike_times.npy`: Spike timestamps per sorted unit.
-- `raw_mean_templates.npy`: Mean waveform templates per unit across MEA channels.
+- `raw_mean_templates.npy` (optional): Mean waveform templates per unit; needed only for waveform QA plots `j` and `k`.
 - `metrics_curated.xlsx` (or `quality_metrics.xlsx`): Unit quality metrics and 2D MEA coordinates (`loc_x`, `loc_y`).
 
 ### Working Data (SCRATCH)
@@ -118,6 +245,11 @@ mkdir -p "$dataPath"
    - `<shortName>.bioExp.npz`:
      Contains all biological and hardware metadata: unit mapping, MEA 2D coordinates (`node_positions`), firing rate distributions, waveform templates, and curated metrics.
    - **Important**: Both files are required for meaningful evaluation and visualization of network topology and physical wiring.
+   - Missing `raw_mean_templates.npy` does not block conversion or fitting. Both
+     archives record `waveforms_available=false`, `waveforms_unavailable_reason`,
+     and the expected `waveform_source_file`. Fits inherit these fields. Evaluation
+     skips waveform plots `j` and `k` with a warning; other QA plots remain available.
+     A present but malformed waveform file is treated as an input error.
 
 ---
 
@@ -225,14 +357,22 @@ for ((bag=0; bag<numBags; bag++)); do
     echo "Running bag $bag / $((numBags - 1))..."
     torchrun --standalone --nnodes=1 --nproc_per_node=4 \
       ./prism_FDR_Bags_train3c.py \
-      --basePath "$basePath" \
-      --emFitName "$emFitName" \
-      --outFitName "$fdrBagsName" \
-      --bag_idx "$bag" \
-      --bag_frac 0.8 \
-      --epochs 180 \
-      --batch_size 4096 \
-      --num_scrambles 6
+    \
+  --basePath "$basePath" \
+    \
+  --emFitName "$emFitName" \
+    \
+  --outFitName "$fdrBagsName" \
+    \
+  --bag_idx "$bag" \
+    \
+  --bag_frac 0.8 \
+    \
+  --epochs 180 \
+    \
+  --batch_size 4096 \
+    \
+  --num_scrambles 6
 done
 ```
 - **Output**: `${basePath}/prismFDR/${fdrBagsName}.bag000.prismFDRbag.npz` ... `.bag010...`
@@ -309,6 +449,49 @@ Plots are saved to `${basePath}/plots/`.
 
 The script `big_fit_bags.sh` encapsulates the complete reference EM $\to$ FDR bagging $\to$ aggregation $\to$ de-bias pipeline.
 
+### Concurrent FDR bags (whole nodes, four GPUs per node)
+
+For the November 3 recording, the suggested starting layout is **three whole
+nodes / 12 GPUs with 12 bags**, running four independent one-GPU bags on each
+node. Reference EM and final de-biasing each use one whole four-GPU node.
+The bag stage starts after successful reference completion; aggregation and
+de-biasing wait for the entire bag array to succeed.
+
+```bash
+python3 ./submit_fdr_pipeline3c.py \
+  --basePath "$basePath" --dataName "$shortN" \
+  --time_range_sec 0 1799.01 --num_states 2 \
+  --num_bags 12 --max_parallel_nodes 3
+```
+
+This prepares scripts and prints the plan without submitting. Add `--submit`
+when ready to launch a new chain. Change the time window for other recordings.
+To fill eight nodes / 32 GPUs in the bag stage, use
+`--num_bags 32 --max_parallel_nodes 8`. The previous one-four-GPU-bag-per-node
+layout remains available with `--bags_per_node 1`.
+
+Default single-GPU bag batches use 16384 samples, preserving the previous
+four-GPU global batch of 4 x 4096. Other fit settings are retained; the new
+default bag count is 12. The configuration above was validated by job 60777853;
+other datasets and node counts need their own runtime measurements. `--time_limit` is the limit per stage/array task (default one hour).
+Scripts, configuration and job IDs are prepared under
+`$basePath/workflows/<runName>/`. At job start, fits, bags, plots and logs are
+written to `$basePath/<slurm_job_id>/{prismFit,prismFDR,plots,logs}/`.
+The input `spikesData` directory is linked into the run directory. A single
+allocation uses its own job ID; dependent stages share the reference job ID
+passed by the launcher. Preparation does not start any jobs or create these
+result folders. See the README for resource and dependency details.
+
+### Single three-node debug job
+
+Add `--single_allocation --qos debug --time_limit 00:30:00` to reserve all
+three whole nodes for one end-to-end run. For the validated November 3 configuration, use
+`--time_range_sec 0 1799.01 --bag_frac 0.8 --num_bags 12 --max_parallel_nodes 3`.
+Reference EM uses one four-GPU node, 12 one-GPU bag fits run across all three
+nodes, and aggregation/de-biasing/QA follow on one node. The 30-minute limit
+covers the complete pipeline. Add `--submit` to submit the generated job.
+The full converted recording is retained for later regular-queue fitting.
+
 ### Interactive Execution (1 Node, 4 GPUs)
 For shorter windows or test runs (up to 4 hours in the interactive queue):
 ```bash
@@ -320,40 +503,14 @@ salloc -q interactive -C gpu -t 4:00:00 -N 1 -A m2043
 ```
 Supported time window options: `0to1h`, `1to2h`, `2to3h`, `3to4h`, `0to2h`, `2to4h`, `0to4h`.
 
-### Production Batch Submission (15h+ Long Jobs with `batchFitBags.slr`)
-For full multi-hour recordings (e.g., `0to4h`), fitting 11 FDR bags with time-scrambled nulls requires substantial wall clock time (~12–15+ hours). 
+### Legacy single-node scripts
 
-The SLURM job script `batchFitBags.slr` demonstrates how to launch long-running jobs in Perlmutter's `regular` queue:
-
-```bash
-#!/bin/bash
-# Submit batch job (or SLURM array across multiple recordings):
-#   sbatch batchFitBags.slr
-
-#SBATCH -N 1
-#SBATCH -C gpu
-#SBATCH -A m2043
-#SBATCH --time=17:48:00   -q regular
-#SBATCH --output=outj/%A_%a.out
-#SBATCH --licenses=scratch
-
-set -euo pipefail
-
-cd "${SLURM_SUBMIT_DIR:-$PWD}"
-mkdir -p outj
-
-echo "S: job=${SLURM_JOB_ID:-local} host=$(hostname)"
-
-# Executes full end-to-end pipeline on the 4-hour window
-time ./big_fit_bags.sh 0to4h
-```
-
-Submit the job using:
-```bash
-sbatch batchFitBags.slr
-```
-
-Job progress and terminal outputs are logged automatically under `outj/`.
+`big_fit_bags.sh` and `batchFitBags.slr` remain examples for the older serial
+bag layout. They require editing the dataset/time window and use one node.
+For new multi-node runs use `submit_fdr_pipeline3c.py` above. Historical
+12–15-hour estimates predate vectorized batching and do not apply to the
+validated 30-minute recording. Do not copy a long walltime from those examples
+without measuring the new workload.
 
 ---
 
@@ -364,5 +521,5 @@ Job progress and terminal outputs are logged automatically under `outj/`.
 3. [ ] Choose a descriptive, unique short name (e.g. `MouseKCL_260729_w5_r18_1hz`).
 4. [ ] Run `prep_bioexp3c.py` to write paired `.spikes.npz` and `.bioExp.npz` to SCRATCH.
 5. [ ] Run `view_bioexp.py` to verify unit quality metrics and 2D spatial layout.
-6. [ ] Launch pipeline via `big_fit_bags.sh` (interactive) or submit long 15h+ runs with `sbatch batchFitBags.slr`.
-7. [ ] Run `prism_EM_eval3c.py` to produce diagnostic figures and inspect reconstructed connectivity.
+6. [ ] Prepare/review `submit_fdr_pipeline3c.py`; submit the authorized configuration with `--submit`, respecting whole-node and debug-job limits.
+7. [ ] Verify Slurm success, final fit and QA figures under `<basePath>/<root_job_id>/`; use that directory for any later evaluation.

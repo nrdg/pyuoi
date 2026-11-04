@@ -75,11 +75,14 @@ def buildBioMeta(args):
     pd['inp_format'] = args.inpFormat
     txtL = args.sessionName.split('/')
     #print('tt',txtL); aa
-    pd['cell_line_name'] = txtL[0]
-    pd['recording_date'] = txtL[1]
-    pd['chip_ID'] = txtL[2]
-    pd['run_num'] = txtL[4]
-    pd['well_num'] = txtL[5]
+    # Some deliveries use a shorter path than the laboratory hierarchy.
+    # Preserve the original path; do not invent unavailable sample identifiers.
+    fields = {'cell_line_name': 0, 'recording_date': 1, 'chip_ID': 2,
+              'run_num': 4, 'well_num': 5}
+    for field, index in fields.items():
+        pd[field] = txtL[index] if len(txtL) == 6 else None
+    if len(txtL) != 6 and txtL[-1].lower().startswith('well'):
+        pd['well_num'] = txtL[-1]
 
     sel = {'freq_range': args.freqRange}
     md = {'bioexp': pd, 'data_selector': sel}
@@ -144,7 +147,8 @@ def load_raw_mean_templates(args):
     inpF = os.path.join(args.expPath, args.sessionName, "raw_mean_templates.npy")
     print("waveform npy:", inpF)
     if not os.path.isfile(inpF):
-        raise FileNotFoundError(f"missing waveform file: {inpF}")
+        print(f"WARNING: missing waveform file: {inpF}; waveform QA unavailable")
+        return None, inpF
 
     container = np.load(inpF, allow_pickle=True)
     if container.shape != () or container.dtype != object:
@@ -246,6 +250,15 @@ def classify_waveform_channel_construction(node_positions):
 
 def add_raw_mean_waveforms(bioD, bioMD, templates, source_file):
     """Add waveform records aligned with the frequency-sorted neuron axis."""
+    bioMD["bioexp_schema_version"] = BIOEXP_SCHEMA_VERSION
+    bioMD["waveforms_available"] = templates is not None
+    bioMD["waveform_source_file"] = source_file
+    bioMD["waveforms_unavailable_reason"] = (
+        "missing raw_mean_templates.npy" if templates is None else None
+    )
+    if templates is None:
+        return
+
     template_by_unit = {}
     for template_key, record in templates.items():
         key = _mea_match_key(template_key)
@@ -537,6 +550,10 @@ if __name__ == "__main__":
     #.... filter & unroll data
     bioD, spikeD, spikeMD = unroll_bioexp(rawD, bioMD, args)
     add_raw_mean_waveforms(bioD, bioMD, templates, waveform_source)
+    # Trainers copy spike metadata into fits, exposing availability downstream.
+    for key in ("waveforms_available", "waveforms_unavailable_reason",
+                "waveform_source_file"):
+        spikeMD[key] = bioMD[key]
 
     #...... WRITE   OUTPUT .........
     outFt = os.path.join(args.dataPath, bioMD['short_name'] + '.bioExp.npz')

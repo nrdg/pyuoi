@@ -43,6 +43,9 @@ basePath=/pscratch/sd/b/balewski/2026_causalNet_Aug23
 shortN=MouseKCL_260729_w5_r18_1hz; numStates=2; decode_dwell_sec=0.10
 #shortN=Canine_260324_r21_w0_1hz; numStates=1
 
+# Each allocation writes to its own job directory and links the shared inputs.
+basePath="$(python3 ./prepare_run_directory3c.py --basePath "$basePath" --job-id "${SLURM_JOB_ID:?Run inside a Slurm allocation}")"
+
 # ---------- reference EM: state discovery ----------
 numEmIters=12
 numEMepochs=2

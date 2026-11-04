@@ -407,6 +407,13 @@ def main():
         )
         if args.verb > 0:
             print(f"Loaded node metadata: {node_f}")
+        if requested_waveform_plots and nodeMD.get("waveforms_available") is False:
+            reason = nodeMD.get("waveforms_unavailable_reason", "waveforms unavailable")
+            print(
+                f"WARNING: skipping waveform QA plots {''.join(requested_waveform_plots)}: "
+                f"{reason}"
+            )
+            args.showPlots = ''.join(c for c in args.showPlots if c not in 'jk')
 
     if "a" in args.showPlots:
         plot.summary(plotD, md, figId=PLOT_FIG_ID["a"])
