@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Prepare or submit reference EM -> bounded FDR array -> aggregate/de-bias/QA.
 
-Each array task allocates a whole four-GPU node, running four one-GPU bags
-by default (or one four-GPU bag). The default only writes
-scripts and prints the submission plan; --submit explicitly enables sbatch.
-This launcher uses only the standard library; jobs load the PyTorch module.
+The reference fit uses every GPU on the allocated whole nodes. Each bag array
+task allocates one whole four-GPU node, running four one-GPU bags by default
+(or one four-GPU bag). De-bias uses four GPUs on one node. The default only
+writes scripts and prints the submission plan; --submit explicitly enables
+sbatch. This launcher uses only the standard library; jobs load the PyTorch module.
 """
 import argparse
 from datetime import datetime, timezone
@@ -23,7 +24,7 @@ def parse_args(argv=None):
     p.add_argument('--time_range_sec', type=float, nargs=2, required=True)
     p.add_argument('--num_states', type=int, required=True)
     p.add_argument('--max_parallel_nodes', type=int, default=3,
-                   help='Maximum simultaneous whole-node bag tasks (1..8)')
+                   help='Whole nodes used by the reference fit and simultaneous bag tasks (1..8)')
     p.add_argument('--bags_per_node', type=int, choices=(1, 4), default=4,
                    help='Four independent one-GPU bags (default), or one four-GPU bag per node')
     p.add_argument('--num_bags', type=int, default=12)
@@ -36,7 +37,7 @@ def parse_args(argv=None):
     p.add_argument('--m_epochs', type=int, default=2)
     p.add_argument('--epochs', type=int, default=180, help='Epochs per real/null bag refit and de-bias fit')
     p.add_argument('--batch_size', type=int, default=4096,
-                   help='Per-GPU reference/de-bias batch; bag batches scale to preserve the four-GPU global batch')
+                   help='Per-GPU de-bias batch on four GPUs; reference and bag batches scale to preserve the four-GPU global batch')
     p.add_argument('--bag_frac', type=float, default=0.8)
     p.add_argument('--num_scrambles', type=int, default=6)
     p.add_argument('--per_bag_quantile', type=float, default=0.97)
@@ -110,21 +111,38 @@ def create_workflow(args):
     concurrent = min(args.max_parallel_nodes, node_tasks)
     gpus_per_bag = 4 // args.bags_per_node
     bag_batch_size = args.batch_size * args.bags_per_node
+    reference_nodes = concurrent
+    reference_gpus = 4 * reference_nodes
+    # Preserve the original four-GPU global batch when the reference fit
+    # is spread over more GPUs, as is already done for the bag fits.
+    reference_batch_size = max(1, int(args.batch_size * 4 / reference_gpus + 0.5))
     em_name = run_name + '_em'
     bag_name = em_name + '_fdr'
     agr_name = bag_name + '_agr'
     deb_name = agr_name + '_deb'
     launch = ['torchrun', '--standalone', '--nnodes=1', '--nproc_per_node=4']
     common = ['--basePath', RunPath('${PRISM_RUN_BASE:?}')]
-    reference = launch + [code / 'prism_EM_train3c.py'] + common + [
+    reference_command = [code / 'prism_EM_train3c.py'] + common + [
         '--dataName', args.dataName, '--fitName', em_name,
         '--time_range_sec'] + args.time_range_sec + [
         '--num_states', args.num_states, '--decode_dwell_sec', args.decode_dwell_sec,
         '--num_em_iters', args.num_em_iters, '--m_epochs', args.m_epochs,
-        '--batch_size', args.batch_size,
+        '--batch_size', reference_batch_size,
         '--delay_em_iter_4_lrDecay', 4, args.num_em_iters,
         '--delay_em_iter_4_ArhoMax', 6, args.num_em_iters,
         '--delay_em_iter_4_Aprune', 6]
+    reference_worker = directory / 'reference_worker.sh'
+    reference_worker.write_text('''#!/bin/bash
+set -euo pipefail
+master_addr=$(scontrol show hostnames "${{SLURM_STEP_NODELIST:-${{SLURM_JOB_NODELIST:?}}}}" | head -n 1)
+master_port=$((20000 + ${{SLURM_JOB_ID:?}} % 10000))
+echo "reference node_rank=${{SLURM_PROCID:?}} nodes={nodes} master=$master_addr:$master_port host=$HOSTNAME CUDA_VISIBLE_DEVICES=${{CUDA_VISIBLE_DEVICES:-unset}}"
+exec torchrun --nnodes={nodes} --nproc_per_node=4 --node_rank="${{SLURM_PROCID:?}}" --master_addr="$master_addr" --master_port="$master_port" {command}
+'''.format(nodes=reference_nodes, command=shell_command(reference_command)))
+    reference = ['srun', '--exact', '--nodes=' + str(reference_nodes),
+                 '--ntasks=' + str(reference_nodes), '--ntasks-per-node=1',
+                 '--cpus-per-task=32', '--gpus-per-node=4', '--gpu-bind=none',
+                 '--kill-on-bad-exit=1', 'bash', reference_worker]
     bag_launch = ['torchrun', '--standalone', '--nnodes=1',
                   '--nproc_per_node=' + str(gpus_per_bag)]
     bag = bag_launch + [code / 'prism_FDR_Bags_train3c.py'] + common + [
@@ -171,7 +189,7 @@ exec {command} --bag_idx "$bag"
         script = directory / (stage + '.slr')
         script.write_text('''#!/bin/bash
 #SBATCH --job-name=prism_{stage}
-#SBATCH --nodes=1
+#SBATCH --nodes={nodes}
 #SBATCH --exclusive
 #SBATCH --ntasks={ntasks}
 #SBATCH --cpus-per-task={cpus_per_task}
@@ -194,7 +212,9 @@ cd {code}
            time_limit=args.time_limit, directory=directory, logfile=logfile,
            code=shlex.quote(str(code)), body=body,
            run_setup=run_setup(base, code, directory, stage, first_stage=stage == 'reference'),
-           ntasks=args.bags_per_node if stage == 'bags' else 1,
+           nodes=reference_nodes if stage == 'reference' else 1,
+           ntasks=reference_nodes if stage == 'reference' else (
+               args.bags_per_node if stage == 'bags' else 1),
            cpus_per_task=32 // args.bags_per_node if stage == 'bags' else 32))
         scripts[stage] = str(script)
     plan = {
@@ -204,6 +224,8 @@ cd {code}
         'array': '0-{}%{}'.format(node_tasks - 1, concurrent),
         'bags_per_node': args.bags_per_node, 'gpus_per_bag': gpus_per_bag,
         'bag_batch_size': bag_batch_size, 'bag_worker': str(worker),
+        'reference_nodes': reference_nodes, 'reference_gpus': reference_gpus,
+        'reference_batch_size': reference_batch_size, 'reference_worker': str(reference_worker),
         'fit_names': {'reference': em_name, 'bags': bag_name, 'aggregate': agr_name, 'debias': deb_name},
         'scripts': scripts, 'job_ids': {},
         'results_directory_template': str(base / '<slurm_job_id>'),
@@ -274,7 +296,7 @@ echo "PIPELINE COMPLETE elapsed=$SECONDS"
 '''.format(nodes=nodes, tasks_per_node=config['bags_per_node'],
            cpus_per_task=32, account=config['account'],
            qos=config['qos'], time_limit=config['time_limit'], directory=directory,
-           code=shlex.quote(plan['code_directory']), reference=shell_command(one_node + reference),
+           code=shlex.quote(plan['code_directory']), reference=shell_command(reference),
            run_setup=run_setup(plan['input_base_directory'], plan['code_directory'], directory, 'pipeline', first_stage=True),
            bags=shell_command(bag_step), finish=shell_command(one_node + ['bash', finish_worker])))
     plan['stage_scripts'] = plan['scripts']
@@ -344,7 +366,8 @@ def main():
     print('Results:', plan.get('results_directory', plan['results_directory_template']))
     print('Bag phase: up to {} whole nodes / {} GPUs; {} bags, {} bags per node'.format(
         plan['max_parallel_nodes'], plan['max_parallel_gpus'], args.num_bags, args.bags_per_node))
-    print('Reference and finish: one node / four GPUs each.')
+    print('Reference: {} whole nodes / {} GPUs, batch_size {} per GPU. Finish: one node / four GPUs.'.format(
+        plan['reference_nodes'], plan['reference_gpus'], plan['reference_batch_size']))
     if args.single_allocation:
         print('All nodes reserved for one allocation; time limit applies to the whole pipeline.')
     if args.submit:

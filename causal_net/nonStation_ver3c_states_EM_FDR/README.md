@@ -156,7 +156,8 @@ nodes, each with four GPUs**. The recommended defaults for a small recording
 such as the November 3 data (113 neurons, 30 minutes) are **three nodes, 12
 GPUs, and 12 bags**. The scheduling layout is:
 
-1. Reference EM: one whole node, four GPUs in one distributed fit.
+1. Reference EM: every allocated whole node, four GPUs per node, in one
+   distributed fit. Three nodes means 12 GPUs.
 2. FDR bags: four independent one-GPU bags per node. With 12 bags and three
    nodes, all 12 bags can fit concurrently, subject to scheduler availability.
 3. Aggregation, de-biasing and QA: one whole node after all bags succeed;
@@ -165,7 +166,8 @@ GPUs, and 12 bags**. The scheduling layout is:
 This avoids inter-GPU gradient synchronization inside the small bag models.
 It is a resource recommendation, not a measured speedup. Default bag batch
 size is 16384 on one GPU, preserving the original four-GPU global batch
-(4 x 4096); reference and de-bias fits retain batch size 4096 per GPU.
+(4 x 4096). The reference per-GPU batch is scaled the same way, so 12 GPUs
+use 1365 per GPU and the global batch stays 16384. De-bias keeps 4096 per GPU.
 Sampling order and rounding can differ, so numerical results need not be
 bit-identical to the four-GPU bag layout. The stability-selection resolution
 is 1/12 with 12 bags; at threshold 0.7, an edge needs acceptance in at least
@@ -194,9 +196,9 @@ size of 4096 per GPU. In either layout `--max_parallel_nodes` (1 to 8) caps
 allocated nodes. The final array group can leave GPU slots idle when the bag
 count is not divisible by the packing factor.
 
-By default the launcher **only prepares** three batch scripts, a bag worker,
-and `workflow.json` under `$basePath/workflows/<runName>/`, and prints the
-submission plan. Add `--submit` to submit a new chain. An explicit `--runName`
+By default the launcher **only prepares** three batch scripts, a reference
+worker, a bag worker, and `workflow.json` under
+`$basePath/workflows/<runName>/`, and prints the submission plan. Add `--submit` to submit a new chain. An explicit `--runName`
 must be unique. Configuration, fit names, scripts and eventual job IDs are
 recorded in the workflow directory. Preparation does not create result folders.
 When the job starts, results go under `$basePath/<slurm_job_id>/`:
@@ -243,9 +245,9 @@ finish/QA. Do not extrapolate these times blindly to larger datasets.
 ### One allocation for a quick debug run
 
 `--single_allocation` runs all stages as sequential SLURM steps inside one
-allocation. It reserves the chosen whole nodes for the entire pipeline:
-reference and final fitting each use one node, while the bag step uses all
-nodes. Every node has four GPUs. Its time limit applies to the entire
+allocation. It reserves the chosen whole nodes for the entire pipeline.
+The reference fit and the bag step each use every GPU on those nodes.
+Final fitting uses four GPUs on one node. Its time limit applies to the entire
 pipeline, rather than separately to stages. Bag workers use global task IDs
 and process additional bags in rounds if necessary. A failed step stops the
 pipeline before later stages run.

@@ -11,9 +11,14 @@ current commands, the measured configuration, recovery steps and result paths.
 - Perlmutter allocates whole four-GPU nodes. At most two debug jobs may run
   concurrently. A three-node debug allocation has a 30-minute limit; plan for
   completion within 28 minutes. Check queue state before submission.
-- Reference and de-bias each use four GPUs on one node; the default 12 bags use
-  all 12 GPUs across three nodes. Verify physical GPU UUIDs, processes and
-  utilization with `monitor_fdr_job3c.py`, not just CUDA device labels.
+- Always run the reference fit on every GPU in the allocation. That is all
+  whole nodes from `--max_parallel_nodes` (capped by the bag node count), four
+  GPUs per node, one `torchrun` agent per node. Do not launch the reference fit
+  on a single node when more nodes are allocated. Its per-GPU batch stays scaled
+  so the global batch remains the original four-GPU batch. De-bias stays on one
+  node and four GPUs. The default 12 bags use all 12 GPUs across three nodes.
+  Verify physical GPU UUIDs, processes and utilization with
+  `monitor_fdr_job3c.py`, not just CUDA device labels.
 - Keep converted inputs in `<basePath>/spikesData`. Preprocessing QA plots from
   `view_bioexp.py` go to `<basePath>/preproc_plots/`. New fits, bags, fit QA plots
   and logs belong in `<basePath>/<root_job_id>/`; dependent stages share the reference

@@ -54,9 +54,17 @@ Custom `--runName` values must be unique; omit the flag for automatic naming.
 Perlmutter allocations are whole nodes, each with four GPUs. At most **two
 debug jobs may run concurrently**; inspect `squeue -u "$USER"` before submitting.
 Use the 30-minute Slurm limit for three-node debug jobs and plan for completion
-within **28 minutes**. Reference and final fitting each use four GPUs on one
-node; all 12 GPUs are expected to work only during the bag stage. Use
-`--qos regular --time_limit HH:MM:SS` for a larger run, based on measured timing.
+within **28 minutes**. Always run the reference fit on every GPU in the
+allocation: all whole nodes from `--max_parallel_nodes` (capped by the bag
+node count), one `torchrun` agent per node, four GPUs per node. Scale the
+per-GPU batch so the global batch stays at the original four-GPU value.
+Final fitting uses four GPUs on one node. The bag stage uses the same nodes.
+Use `--qos regular --time_limit HH:MM:SS` for a larger run, based on measured timing.
+
+Job **60800703** checked that layout on the same recording: reference only,
+3 nodes / 12 GPUs, completed in **4m 03s** (exit 0). The log reported
+`rank=0/12`, the E-step took 16.3–17.6 s per EM iteration, and the fit matched
+job 60780023 (`A_hat` correlation 0.999989, identical `S_hat`).
 
 New results go to `$basePath/<pipeline_job_id>/`. In dependent-job mode (omit
 `--single_allocation`), every stage uses the **reference job ID** as the root.
@@ -129,7 +137,7 @@ python3 benchmark_pair_loader3c.py \
 ## 1. Overview & Computational Environment
 
 The pipeline extracts directed causal network connectivity from multi-channel spike trains under non-stationary network states. The workflow is optimized for execution on **NERSC Perlmutter (PM)** GPU nodes:
-- **Validated layout for this 30-minute recording**: 3 whole GPU nodes, 4× NVIDIA A100 GPUs per node; reference and de-bias use one node, bags use all three.
+- **Validated layout for this 30-minute recording**: 3 whole GPU nodes, 4× NVIDIA A100 GPUs per node. The reference fit and the bags use all 12 GPUs; de-bias uses four GPUs on one node.
 - **Environment Setup**: On Perlmutter, it suffices to run:
   ```bash
   module load pytorch
@@ -496,7 +504,7 @@ result folders. See the README for resource and dependency details.
 Add `--single_allocation --qos debug --time_limit 00:30:00` to reserve all
 three whole nodes for one end-to-end run. For the validated November 3 configuration, use
 `--time_range_sec 0 1799.01 --bag_frac 0.8 --num_bags 12 --max_parallel_nodes 3`.
-Reference EM uses one four-GPU node, 12 one-GPU bag fits run across all three
+Reference EM uses all 12 GPUs, 12 one-GPU bag fits run across all three
 nodes, and aggregation/de-biasing/QA follow on one node. The 30-minute limit
 covers the complete pipeline. Add `--submit` to submit the generated job.
 The full converted recording is retained for later regular-queue fitting.

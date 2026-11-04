@@ -31,11 +31,22 @@ class FDRWorkflowTest(unittest.TestCase):
         self.assertEqual(plan['max_parallel_gpus'], 12)
         self.assertEqual(plan['gpus_per_bag'], 1)
         scripts = {stage: Path(path).read_text() for stage, path in plan['scripts'].items()}
-        for path in list(plan['scripts'].values()) + [plan['bag_worker']]:
+        for path in list(plan['scripts'].values()) + [plan['bag_worker'], plan['reference_worker']]:
             subprocess.run(['bash', '-n', path], check=True)
-        for script in scripts.values():
-            self.assertIn('#SBATCH --nodes=1\n#SBATCH --exclusive\n', script)
+        for stage, script in scripts.items():
+            nodes = plan['reference_nodes'] if stage == 'reference' else 1
+            self.assertIn('#SBATCH --nodes={}\n#SBATCH --exclusive\n'.format(nodes), script)
             self.assertIn('#SBATCH --gpus-per-node=4\n', script)
+        self.assertEqual(plan['reference_nodes'], 3)
+        self.assertEqual(plan['reference_gpus'], 12)
+        self.assertEqual(plan['reference_batch_size'], 1365)
+        self.assertIn('--nodes=3 --ntasks=3 --ntasks-per-node=1', scripts['reference'])
+        self.assertIn('--gpus-per-node=4', scripts['reference'])
+        reference_worker = Path(plan['reference_worker']).read_text()
+        self.assertIn('--nnodes=3', reference_worker)
+        self.assertIn('--nproc_per_node=4', reference_worker)
+        self.assertIn('--node_rank="${SLURM_PROCID:?}"', reference_worker)
+        self.assertEqual(reference_worker[reference_worker.index('--batch_size'):].split()[1], '1365')
         self.assertIn('--ntasks=4', scripts['bags'])
         self.assertIn('--gpus-per-task=1', scripts['bags'])
         self.assertIn('--gpu-bind=single:1', scripts['bags'])
@@ -115,6 +126,30 @@ class FDRWorkflowTest(unittest.TestCase):
                 self.assertEqual(command[command.index('--batch_size') + 1], '16384')
         self.assertEqual(assigned, list(range(13)))
 
+    def test_reference_worker_launches_one_agent_per_node(self):
+        plan = self.workflow()
+        bindir = self.base / 'reference_bin'
+        bindir.mkdir()
+        for name, body in [('torchrun', '#!/usr/bin/env python3\nimport json,sys\nprint(json.dumps(sys.argv[1:]))\n'),
+                           ('scontrol', '#!/bin/bash\necho localhost\n')]:
+            exe = bindir / name
+            exe.write_text(body)
+            exe.chmod(0o755)
+        for rank in range(3):
+            env = dict(os.environ, PATH=str(bindir) + os.pathsep + os.environ['PATH'],
+                       SLURM_PROCID=str(rank), SLURM_JOB_ID='123',
+                       SLURM_JOB_NODELIST='localhost', PRISM_RUN_BASE=str(self.base / '101'))
+            result = subprocess.run(['bash', plan['reference_worker']], env=env,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    universal_newlines=True, check=True)
+            command = json.loads(result.stdout.strip().splitlines()[-1])
+            self.assertIn('--nnodes=3', command)
+            self.assertIn('--nproc_per_node=4', command)
+            self.assertIn('--node_rank={}'.format(rank), command)
+            self.assertIn('--master_addr=localhost', command)
+            self.assertEqual(command[command.index('--batch_size') + 1], '1365')
+            self.assertEqual(command[command.index('--basePath') + 1], str(self.base / '101'))
+
     def test_original_four_gpu_bag_mode_remains_available(self):
         plan = self.workflow(['--bags_per_node', '1', '--max_parallel_nodes', '8'])
         self.assertEqual(plan['array'], '0-11%8')
@@ -135,9 +170,12 @@ class FDRWorkflowTest(unittest.TestCase):
         self.assertIn('#SBATCH --qos=debug\n', script)
         self.assertIn('#SBATCH --time=00:30:00\n', script)
         self.assertIn('--nodes=3 --ntasks=12 --ntasks-per-node=4', script)
+        self.assertIn('--nodes=3 --ntasks=3 --ntasks-per-node=1', script)
+        self.assertIn('reference_worker.sh', script)
         self.assertLess(script.index('STAGE reference'), script.index('STAGE bags'))
         self.assertLess(script.index('STAGE bags'), script.index('STAGE finish'))
-        for path in [plan['scripts']['pipeline'], plan['bag_worker'], plan['finish_worker']]:
+        for path in [plan['scripts']['pipeline'], plan['bag_worker'], plan['finish_worker'],
+                     plan['reference_worker']]:
             subprocess.run(['bash', '-n', path], check=True)
         commands = []
 
@@ -194,7 +232,7 @@ class FDRWorkflowTest(unittest.TestCase):
             self.assertFalse((self.base / subdir).exists())
         script = Path(plan['scripts']['pipeline']).read_text()
         self.assertIn('export PRISM_RUN_JOB_ID="${SLURM_JOB_ID:?}"', script)
-        self.assertIn('--basePath "${PRISM_RUN_BASE:?}"', script)
+        self.assertIn('--basePath "${PRISM_RUN_BASE:?}"', Path(plan['reference_worker']).read_text())
         self.assertIn('${PRISM_RUN_BASE:?}/logs/bag_', script)
         self.assertIn('--basePath "${PRISM_RUN_BASE:?}"', Path(plan['finish_worker']).read_text())
 
@@ -203,18 +241,21 @@ class FDRWorkflowTest(unittest.TestCase):
         bindir = self.base / 'mock_bin'
         bindir.mkdir()
         for name, body in [('module', '#!/bin/bash\nexit 0\n'),
-                           ('torchrun', '#!/usr/bin/env python3\nimport json,sys\nprint(json.dumps(sys.argv[1:]))\n')]:
+                           ('torchrun', '#!/usr/bin/env python3\nimport json,sys\nprint(json.dumps(sys.argv[1:]))\n'),
+                           ('srun', '#!/bin/bash\nwhile [[ "$1" == -* ]]; do shift; done\nexec "$@"\n'),
+                           ('scontrol', '#!/bin/bash\necho localhost\n')]:
             exe = bindir / name
             exe.write_text(body)
             exe.chmod(0o755)
         shell_init = self.base / 'mock_shell_init.sh'
         shell_init.write_text('module() { :; }\n')
         env = dict(os.environ, PATH=str(bindir) + os.pathsep + os.environ['PATH'],
-                   BASH_ENV=str(shell_init), SLURM_JOB_ID='123', PRISM_RUN_JOB_ID='999')
+                   BASH_ENV=str(shell_init), SLURM_JOB_ID='123', PRISM_RUN_JOB_ID='999',
+                   SLURM_PROCID='0', SLURM_JOB_NODELIST='localhost')
         subprocess.run(['bash', plan['scripts']['reference']], env=env,
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
         run = self.base / '123'
-        command = json.loads((run / 'logs/reference_123_0.out').read_text().strip())
+        command = json.loads((run / 'logs/reference_123_0.out').read_text().strip().splitlines()[-1])
         self.assertEqual(command[command.index('--basePath') + 1], str(run))
         self.assertEqual((run / 'workflow').resolve(), Path(plan['directory']))
         self.assertFalse((self.base / '999').exists())
