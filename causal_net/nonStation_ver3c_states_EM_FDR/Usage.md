@@ -263,7 +263,10 @@ mkdir -p "$dataPath"
 
 ## 4. Quality Control & Exploratory Visualization
 
-After data ingestion, inspect recording features and spike trains before launching expensive GPU training jobs.
+After every `prep_bioexp3c.py` run, generate the QA plots before launching GPU
+training. `view_bioexp.py` writes them to `<basePath>/preproc_plots/`, the
+sibling of `spikesData/`. Do not skip this step and do not store these plots
+in a job result directory.
 
 ### Visualizing Experimental Features & MEA Layout (`view_bioexp.py`)
 Inspect firing rate distributions, temporal stability, 2D electrode placement, and metric correlations:
