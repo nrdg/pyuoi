@@ -139,7 +139,9 @@ class Plotter(PlotterBackboneV2):
             radius_txt = ''
         else:
             radius_txt = f'  R={R_sel:.3f}'
-        if md.get('data_type') == 'forwardPrism':
+        if md.get('data_type') == 'bioExp':
+            selection_txt = 'experimental recording (no ground truth)'
+        elif md.get('data_type') == 'forwardPrism':
             selection_txt = 'forward simulation'
         else:
             selection_txt = f'state={state_tag}'

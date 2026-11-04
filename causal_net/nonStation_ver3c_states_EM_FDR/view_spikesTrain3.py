@@ -25,22 +25,26 @@ from toolbox.Util_NumpyIOv2 import read_data_npz
 import argparse
 #...!...!....................
 def get_parser():
-    parser = argparse.ArgumentParser(description="Visualize spike-train data from simulated Dale network outputs")
+    parser = argparse.ArgumentParser(description="Visualize experimental or simulated spike-train data")
     parser.add_argument("-v","--verbosity",type=int,  help="increase output verbosity", default=1, dest='verb')
     parser.add_argument("-p", "--showPlots",  default='a', nargs='+',help="abcd-string listing shown plots")
     parser.add_argument("--plotFormat", choices=("png", "pdf"), default="png", help="Output format for saved plots")
     parser.add_argument('-X',"--noXterm", action="store_true", help="Disable X terminal for plotting")
 
     parser.add_argument("--basePath",default='/pscratch/sd/b/balewski/2025_causalNet_tmp/',help="head dir for input data")
-    parser.add_argument("--dataName",  default=None,help='simulated Dale network base name')
+    parser.add_argument("--dataName",  default=None,required=True, help='experimental or simulated spike archive base name')
   
-    parser.add_argument('-m', '--idxState', type=int, default=0, help="Index into state list; if idxState<0 read spikes from spikesData/")
+    parser.add_argument('-m', '--idxState', type=int, default=None, help="Static simulation state index; negative reads spikesData/. Default: use spikesData/ if the archive exists, otherwise truthDale/ state 0")
 
     parser.add_argument('-T','--time_range_sec' , default=[0., 50],  nargs=2,   type=float, help='display data time range in seconds')
     parser.add_argument('-r','--time_rebin2', default=5, type=int, help='rebin current time axis')
    
     args = parser.parse_args()
-    # make arguments more flexible
+    # Locate the archive before inspecting metadata; never infer absence of
+    # simulation truth from a missing truth file.
+    if args.idxState is None:
+        candidate = os.path.join(args.basePath, 'spikesData', f"{args.dataName}.spikes.npz")
+        args.idxState = -1 if os.path.isfile(candidate) else 0
     if args.idxState >= 0:
         args.inpPath = os.path.join(args.basePath, 'truthDale')
     else:
@@ -131,9 +135,16 @@ if __name__=="__main__":
     spikeD, spikeMD = read_data_npz(spikesFF, verb=args.verb>0)
     if args.verb>1: pprint(spikeMD)
    
+    S_true = None
     S_oracle = None
     num_clipped_neurons_time = None
-    if args.idxState >=0:  # per state information
+    is_experimental = spikeMD.get('data_type') == 'bioExp'
+    if is_experimental:
+        assert spikeD['spikes'].ndim == 2, "Experimental spikes must be time x neurons"
+        spikeMD['sel_spect_radius'] = None
+        if args.verb > 0:
+            print("Experimental data (data_type=bioExp): ground truth unavailable; skipping truth overlays")
+    if args.idxState >=0 and not is_experimental:  # per state information
           # Load simulation truth data (Dale matrices, biases, etc.)
         truthFF = os.path.join(args.inpPath, f"{args.dataName}.simTruth.npz")
         trueD, trueMD = read_data_npz(truthFF, verb=args.verb>0)
@@ -149,7 +160,7 @@ if __name__=="__main__":
         spikeMD['sel_spect_radius'] = trueMD['dale_conf']['spectral_radius']
         S_true = None
         
-    if args.idxState <0:  # multi-state or forward-generated simulations
+    if args.idxState <0 and not is_experimental:  # multi-state or forward-generated simulations
         is_forward = (
             spikeMD.get('data_type') == 'forwardPrism'
             or 'forward_generation' in spikeMD
@@ -210,7 +221,9 @@ if __name__=="__main__":
 
     #--------------------------------
     # ....  plotting ........
-    if args.idxState < 0 and spikeMD.get('data_type') == 'forwardPrism':
+    if is_experimental:
+        spikeMD['short_name'] = args.dataName
+    elif args.idxState < 0 and spikeMD.get('data_type') == 'forwardPrism':
         spikeMD['short_name'] = f"{args.dataName}_forward"
     else:
         spikeMD['short_name']=f"{args.dataName}_state{args.idxState}"

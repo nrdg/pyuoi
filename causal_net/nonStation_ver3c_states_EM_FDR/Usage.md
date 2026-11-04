@@ -284,7 +284,14 @@ Inspect raw spike trains over a specific time window:
   -p a b \
   -X
 ```
-*(Setting `-m -1` instructs the script to read directly from `spikesData/`).*
+`-m -1` explicitly reads `spikesData/`. It may be omitted: the viewer uses
+that directory when the named spike archive exists, otherwise it selects
+`truthDale/` state 0. Use an explicit nonnegative `-m` for static simulations.
+Metadata `data_type: bioExp` identifies experimental recordings: no ground
+truth archive is loaded, and target/oracle state overlays are omitted.
+Simulation inputs still require their corresponding truth archives. Existing
+experimental NPZ files already carry this metadata; do not reconvert them.
+To keep new figures with a fit, pass its job-specific directory as `--basePath`.
 
 ---
 
